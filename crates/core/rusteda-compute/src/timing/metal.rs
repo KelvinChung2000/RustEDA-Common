@@ -15,10 +15,10 @@ use bytemuck::{Pod, Zeroable};
 use rayon::prelude::*;
 use rusteda_core::job::Ctx;
 
-use super::abi::{InArc, NONE, StartRows, TagMapRec, TimingProblem};
+use super::abi::{ArcValues, InArc, NONE, StartRows, TagMapRec, TimingProblem};
 use super::cpu::diff_starts;
 use super::state::{NO_PRED, TimingValues, canon};
-use super::validate::{check_load, validate_starts};
+use super::validate::{check_arc_values, check_load, validate_starts};
 use super::{PropagationStats, Readback, Request, Scope, TimingPropagationBackend, TimingSession};
 use crate::metal::{MetalBuffer, MetalDevice, MetalPipeline, device};
 use crate::{BackendKind, ComputeError, Precision};
@@ -884,6 +884,35 @@ impl<R: Real> TimingSession for MetalSession<'_, R> {
         self.d_start_row = upload(self.dev, &self.start_row_h)?;
         self.d_start_arr = upload(self.dev, &conv::<R>(&self.starts_h.arr))?;
         self.d_start_slew = upload(self.dev, &conv::<R>(&self.starts_h.slew))?;
+        self.pending_upload_s += t0.elapsed().as_secs_f64();
+        Ok(())
+    }
+
+    fn set_arc_values(&mut self, edits: &[(u32, ArcValues)]) -> Result<(), ComputeError> {
+        if self.has_arc_values == 0 {
+            return Err(ComputeError::Invalid(
+                "the session was opened without prepared arc values".into(),
+            ));
+        }
+        let na = self.problem.arc_values.len();
+        for (k, rec) in edits {
+            if *k as usize >= na {
+                return Err(ComputeError::Invalid(format!(
+                    "arc values of arc {k} of {na}"
+                )));
+            }
+            check_arc_values(*k as usize, rec)?;
+        }
+        let t0 = Instant::now();
+        let in_ptr = &self.problem.graph.in_ptr;
+        let d_arc_values = self.d_arc_values.as_mut_slice();
+        for (k, rec) in edits {
+            let k = *k as usize;
+            let flat: &[f64] = bytemuck::cast_slice(std::slice::from_ref(rec));
+            d_arc_values[k * 16..(k + 1) * 16].copy_from_slice(&conv::<R>(flat));
+            let v = in_ptr.partition_point(|&p| p as usize <= k) - 1;
+            self.patched.push(v as u32);
+        }
         self.pending_upload_s += t0.elapsed().as_secs_f64();
         Ok(())
     }

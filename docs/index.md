@@ -5,7 +5,7 @@ description: Generational arena netlist IRs, strict Verilog/Liberty/SDC/SPEF par
 
 # RustEDA Common
 
-Shared generational arena IRs, strict tri-PDK EDA format parsers, daemonless memory-mapped workspaces, CPU/Metal/CUDA SoA/CSR compute kernels, task- and hardware-aware `--device auto` scheduling, and unified `rusteda.v1` JSON CLI contracts powering the entire 11-module [RustEDA](https://lab-emi.github.io/RustEDA/) suite.
+Shared generational arena IRs, strict tri-PDK EDA format parsers, daemonless memory-mapped workspaces, CPU/Metal/CUDA SoA/CSR compute kernels, task- and hardware-aware `--device auto` scheduling, and unified `rusteda.v1` JSON CLI contracts powering all 12 engine submodules and `apps/` in the [RustEDA](https://lab-emi.github.io/RustEDA/) suite (13 submodules total).
 
 [All RustEDA modules](https://lab-emi.github.io/RustEDA/) · [Shared workflow](https://lab-emi.github.io/RustEDA/shared-foundation/) · [Development status](development-status.md)
 

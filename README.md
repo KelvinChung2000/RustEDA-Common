@@ -41,12 +41,12 @@ Every RustEDA binary exposes the unified `--device <auto|cpu|gpu|metal|cuda>` fl
 
 ## Role in the 13-Submodule RustEDA Ecosystem
 
-`RustEDA-Common` compiles directly into every RustEDA engine and the CLI/flow runner, providing shared SPEF deduplication, compact generational arenas, zero-copy `.rbin` mmap side-tables, zero-dependency Metal/CUDA kernels, and the unified CLI contract that power (all measured same-host on **Apple M6**, 12 cores, 32 GiB UMA):
+`RustEDA-Common` compiles directly into every RustEDA engine and the CLI/flow runner, providing shared SPEF deduplication, compact generational arenas, zero-copy `.rbin` mmap side-tables, zero-dependency Metal/CUDA kernels, and the unified CLI contract that power (all measured same-host on **Apple M6**, 12 cores, 32 GiB UMA, 2026-12-22):
 
-- **21.8×–29.1×** same-host end-to-end RTL-to-GDS + signoff speedups (`8.83–19.72 s` vs `238.5–521.7 s` native arm64 OpenROAD 26Q4 + Yosys + OpenSTA + KLayout deep + Magic + Netgen, **`0% GPU / 100% CPU`** verified byte-identical between `--device auto` and `--device cpu`, `1.14×–1.56×` less peak RAM, zero Python)
-- **1.03×–4.00×** multi-design RTL synthesis speedup (`RustSys` vs native `Yosys 0.71 + ABC`, `0% GPU` in-flow; up to **`13.9×–17.3×`** on standalone `abc` tech-map kernels) + native SV-2017, `lint`, and SAT/IC3 `lec`
-- **1.70×–2.30×** multi-corner static timing speedup (`RustSTA` vs native `OpenSTA 3.2.0`, `0% GPU` in-flow, `≤ 0.27 ps` parity) + `3.04×–3.15×` incremental resizer loops (`Arc<TimingLib>`)
-- **Explicit standalone / large-scale Apple M6 Metal GPU acceleration**: **672.0 GFLOP/s** Ozaki-II FP64 DGEMM (`1.81×` vs 12T) & **1.56M corners/s** DF64 batched DC (`2.64×` vs 12T) in `RustSpice`, **3.30×** vs 12T (**4.02×** vs 2T) Metal CSR-PCG IR-drop on 250k-node PDNs in `RustROAD`, **2.0×** 3D-FD & **1.42×** 3D-BEM in `RustRCX`, **120–400+ FPS** (`4.68×` vs 12T) rendering in `RustLayout`, `1.19×` 722k resident STA kernel in `RustSTA`, and `1.09×` 36k flat 1-WL in `RustLVS`
+- **21.1×–28.9×** same-host end-to-end RTL-to-GDS + signoff speedups (`8.69–18.75 s` vs `241.5–526.6 s` native arm64 OpenROAD 26Q4 + Yosys + OpenSTA + KLayout deep + Magic + Netgen, **`0% GPU / 100% CPU`** audited per step and verified bit-identical between `--device auto` and `--device cpu`, `1.07×–1.59×` less peak RAM, zero Python)
+- **1.08×–6.61×** multi-design RTL synthesis speedup (`RustSys` vs native `Yosys 0.71 + ABC`, `0% GPU` in-flow; up to **`13.9×–17.3×`** on standalone `abc` tech-map kernels) + native SV-2017, `lint`, and SAT/IC3 `lec`
+- **1.73×–2.61×** multi-corner static timing speedup (`RustSTA` vs native `OpenSTA 3.2.0` on identical voltage corners, `0% GPU` in-flow, `≤ 0.30 ps` Phase 10 parity) + `3.04×–3.15×` incremental resizer loops (`Arc<TimingLib>`)
+- **Explicit standalone / large-scale Apple M6 Metal GPU acceleration**: **583.7 GFLOP/s** Ozaki-II FP64 DGEMM (`1.62×` vs 12T) & **1.35M–1.39M corners/s** DF64 batched DC (`2.29×–2.33×` vs 12T) in `RustSpice`, automatic Metal CSR-PCG IR-drop at `≥ 250k`-node PDNs in `RustROAD`, live Metal batched complex LU (`2.47×–3.41×` vs `8T` CPU) in `RustEMS`, large 3D-FD / 3D-BEM field solves in `RustRCX`, **272–289 FPS** Retina rendering in `RustLayout`, **768 FPS** 25k-device schematic canvas in `RustSchem`, and `8.1 / 5.6 ms` 722k resident STA kernel in `RustSTA`
 
 See the [RustEDA Ecosystem & Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/) for complete Apple M6 same-host receipts and GPU audit.
 

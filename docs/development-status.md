@@ -1,8 +1,23 @@
 # Development status
 
-Updated **2026-12-07**. This page describes the source published with the
+Updated **2026-12-22**. This page describes the source published with the
 RustEDA Apple M6 same-host release. Use the superproject’s exact gitlinks and the
 repository lockfile when reproducing a run.
+
+## Since 2026-12-07 (Lazy GPU Probing & Recalibrated `--device auto`)
+
+- **Lazy GPU probing (`HardwareProfile::detect_cpu_only`)**: Eliminates the
+  ~23–25 ms cold Metal/CUDA context-creation penalty on `--device cpu`,
+  CPU-only commands, and small latency-bound `--device auto` jobs. Small
+  `RustSpice`, `RustRCX`, and `RustSchem` runs now start in `2–5 ms` without
+  initializing Metal.
+- **Recalibrated Metal roofline & workspace cost model (`device.rs`)**:
+  Recalibrated the `BatchedDcNewton` per-thread workspace spill penalty,
+  `OzakiGemm` crossover ($n \ge 1024$), `SynthCutMap` CPU preference on
+  in-flow designs (`ihp_aes_core` synthesis `0.98 s → 0.60 s`, `0% GPU`),
+  and warm-GPU state tracking (`is_any_gpu_warm()`), achieving `100%`
+  optimal device selection across all 19 measured `RustSpice` `bench-batch`
+  and `bench-ozaki` cases with zero manual overrides.
 
 ## Since 2026-11-14 (Unified CLI, Metal Compute & `--device auto`)
 
@@ -13,7 +28,7 @@ repository lockfile when reproducing a run.
   and shared EDA/linear-algebra shaders (`linalg.metal`, `eda_kernels.metal`)
   powering `RustROAD`, `RustRCX`, `RustDRC`, `RustLVS`, `RustSTA`, and `RustSys`.
 - **6-dimensional `--device auto` scheduler (`rusteda-compute::device`)**:
-  Implemented `DeviceChoice` (`auto` default across all 11 RustEDA binaries,
+  Implemented `DeviceChoice` (`auto` default across all RustEDA engine binaries,
   reading `$RUSTEDA_DEVICE`), cached `HardwareProfile` probing (wrapped in
   `catch_unwind` with `libcuda`/`libnvrtc` and Metal command-queue validation),
   12+ EDA `TaskKind` `WorkloadProfile` descriptors, roofline + occupancy +

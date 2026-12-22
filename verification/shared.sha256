@@ -160,7 +160,7 @@ cfa2c2ec5b7e22ccaab416627c5d8aa3e6fcf42f0328add053301bb8ec88e6f2  crates/core/ru
 cbfbb1e81c3d1289dc95fd901ede5d085ceeb33746f10c2e9d9442a8c7e5523c  crates/core/rusteda-compute/src/cut/mod.rs
 100fe5e653c45d73ec0e0dca98c23e1328bdfa652c33a086fa217992513e103f  crates/core/rusteda-compute/src/cut/pack.rs
 5b43d8c78288dc0bbce28e3ac024c5abf5e58c7e5985798b1df04fcc6a0eb3c0  crates/core/rusteda-compute/src/cut/tests.rs
-3c0989a3dd8cb943a9065d6795b1e11639fe64b3db2f39970e02d8b5e7c48994  crates/core/rusteda-compute/src/device.rs
+f85e5db3cdbd3701ab5d24ba3e84c6e00b9609b8b22cafb7e3a5dfcebccc55ae  crates/core/rusteda-compute/src/device.rs
 839a216a21a3a38f036e759fcb523961537e06c3a497fadc30ef991e167f6652  crates/core/rusteda-compute/src/lib.rs
 6b815fa493418e1492e1e8b627a02d3dcc0fb11aec6840e963ac126755b1baef  crates/core/rusteda-compute/src/linalg/eda_kernels.metal
 1a79193d0fd1ca7ec489ce85f9f06fb56888fbe2736b9c7d11ed11b0417b1ec7  crates/core/rusteda-compute/src/linalg/eda_kernels.rs

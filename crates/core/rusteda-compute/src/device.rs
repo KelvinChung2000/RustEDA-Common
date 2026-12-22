@@ -261,6 +261,16 @@ pub struct HardwareProfile {
 }
 
 impl HardwareProfile {
+    /// Returns a fast CPU-only hardware profile without initializing any GPU driver/context.
+    ///
+    /// Used by [`select_device`] fast paths (`--device cpu`, commands without GPU kernels, and
+    /// small latency-bound `--device auto` workloads) to avoid ~25 ms Metal / ~140 ms CUDA
+    /// device-creation overhead on startup.
+    pub fn detect_cpu_only() -> &'static HardwareProfile {
+        static CPU_PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
+        CPU_PROFILE.get_or_init(HardwareProfile::probe_cpu_only_uncached)
+    }
+
     /// Probes and caches host CPU and GPU capabilities once per process.
     pub fn detect() -> &'static HardwareProfile {
         static PROFILE: OnceLock<HardwareProfile> = OnceLock::new();
@@ -281,21 +291,21 @@ impl HardwareProfile {
         }
     }
 
-    fn probe_uncached() -> Self {
+    fn probe_cpu_only_uncached() -> Self {
         let logical_cores = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(1);
         let cpu_arch = CpuArch::detect();
         // Per-core empirical baselines calibrated on Apple M-series and x86_64 servers.
+        // Apple Silicon 56.0 GFLOP/s * 12^0.76 ≈ 370 GFLOP/s matches measured 12T faer FP64 DGEMM.
         let (cpu_1t_fp32_gflops, cpu_1t_fp64_gflops, cpu_1t_int32_gops, cpu_mem_bw_gbps) =
             match cpu_arch {
-                CpuArch::AppleSilicon => (120.0, 62.0, 95.0, 150.0),
+                CpuArch::AppleSilicon => (120.0, 56.0, 95.0, 150.0),
                 CpuArch::X86Avx512 => (140.0, 70.0, 110.0, 100.0),
                 CpuArch::X86Avx2 => (75.0, 38.0, 65.0, 65.0),
                 CpuArch::Arm64 => (50.0, 25.0, 50.0, 60.0),
                 CpuArch::Generic => (24.0, 12.0, 24.0, 35.0),
             };
-        let gpu = probe_gpu();
         Self {
             cpu_arch,
             logical_cores,
@@ -303,8 +313,14 @@ impl HardwareProfile {
             cpu_1t_fp64_gflops,
             cpu_1t_int32_gops,
             cpu_mem_bw_gbps,
-            gpu,
+            gpu: None,
         }
+    }
+
+    fn probe_uncached() -> Self {
+        let mut profile = Self::detect_cpu_only().clone();
+        profile.gpu = probe_gpu();
+        profile
     }
 
     fn effective_cpu_scale(&self, requested_threads: usize) -> f64 {
@@ -347,13 +363,13 @@ fn probe_gpu() -> Option<GpuHardware> {
             recommended_working_set_bytes: info.recommended_max_working_set_bytes,
             fp32_gflops: 4_200.0 * tier,
             fp64_gflops: 0.0,
-            df64_gflops: 420.0 * tier,
-            ozaki_fp64_gflops: 300.0 * tier,
+            df64_gflops: 1_050.0 * tier,
+            ozaki_fp64_gflops: 670.0 * tier,
             int32_gops: 3_600.0 * tier,
             mem_bw_gbps: 180.0 * tier.sqrt(),
             xfer_bw_gbps: if info.unified_memory { 1_000.0 } else { 24.0 },
-            cold_init_ms: 8.0,
-            barrier_overhead_us: 6.0,
+            cold_init_ms: 25.0,
+            barrier_overhead_us: 12.0,
             saturation_width: 2_048.0 * tier,
         });
     }
@@ -546,7 +562,7 @@ impl WorkloadProfile {
             parallel_width: n2.max(1),
             sync_barriers: (est_iters.max(1) as u64)
                 .saturating_mul(net_count.max(1) as u64)
-                .min(200),
+                .min(1_000),
             ops_per_elem_barrier: 12.0,
             bytes_per_elem_barrier: 8.0,
             transfer_bytes: ws,
@@ -574,7 +590,7 @@ impl WorkloadProfile {
             parallel_width: nodes.max(1) as u64,
             sync_barriers: est_iters.max(1) as u64,
             ops_per_elem_barrier: 2.0 * deg + 12.0,
-            bytes_per_elem_barrier: 12.0 * deg + 40.0,
+            bytes_per_elem_barrier: 16.0 * deg + 96.0,
             transfer_bytes: ws,
             working_set_bytes: ws,
             precision: PrecisionClass::F64MixedRefinement,
@@ -618,8 +634,9 @@ impl WorkloadProfile {
         gpu_kernel_available: bool,
     ) -> Self {
         let c = corners.max(1) as u64;
-        let ops_per_corner = (devices_per_circuit.max(1) as f64 * 120.0
-            + nodes_per_circuit.max(1) as f64 * 40.0)
+        // Transcendental device evaluation + small dense Newton solves per corner.
+        let ops_per_corner = (devices_per_circuit.max(1) as f64 * 1_200.0
+            + nodes_per_circuit.max(1) as f64 * 400.0)
             * 12.0;
         let ws = c.saturating_mul((nodes_per_circuit.max(1) * 16 + 128) as u64);
         Self {
@@ -724,10 +741,69 @@ const AUTO_HYSTERESIS_RATIO: f64 = 1.15;
 
 /// Resolves `--device` (`cpu`, `gpu`, `auto`, `metal`, `cuda`) for `workload` on the host
 /// [`HardwareProfile`].
+///
+/// Probing Metal/CUDA drivers is strictly lazy: `--device cpu`, commands with no GPU kernel,
+/// and latency-bound `--device auto` jobs that finish on CPU faster than cold GPU initialization
+/// return immediately using [`HardwareProfile::detect_cpu_only`] without opening a GPU device.
 pub fn select_device(
     requested: DeviceChoice,
     workload: &WorkloadProfile,
 ) -> Result<DeviceDecision, ComputeError> {
+    if matches!(requested, DeviceChoice::Cpu) || !workload.gpu_kernel_available {
+        return select_device_with_profile(requested, workload, HardwareProfile::detect_cpu_only());
+    }
+    if matches!(requested, DeviceChoice::Auto) {
+        let any_gpu_compiled = GpuRuntime::ALL.iter().any(|r| r.compiled());
+        if !any_gpu_compiled {
+            return select_device_with_profile(
+                requested,
+                workload,
+                HardwareProfile::detect_cpu_only(),
+            );
+        }
+        let cpu_only = HardwareProfile::detect_cpu_only();
+        if workload.precision == PrecisionClass::F64Strict && !GpuRuntime::Cuda.compiled() {
+            return Ok(DeviceDecision {
+                requested,
+                selected: BackendKind::Cpu,
+                task: workload.task,
+                hardware: cpu_only.summary(),
+                predicted_cpu_ms: estimate_cpu_ms(workload, cpu_only),
+                predicted_gpu_ms: None,
+                reason: "requires_native_fp64".into(),
+            });
+        }
+        if workload.parallel_width < 64 && workload.task != TaskKind::LayoutRender {
+            return Ok(DeviceDecision {
+                requested,
+                selected: BackendKind::Cpu,
+                task: workload.task,
+                hardware: cpu_only.summary(),
+                predicted_cpu_ms: estimate_cpu_ms(workload, cpu_only),
+                predicted_gpu_ms: None,
+                reason: "narrow_parallel_width".into(),
+            });
+        }
+        if !(workload.gpu_warm || is_any_gpu_warm()) && workload.task != TaskKind::LayoutRender {
+            let cpu_ms = estimate_cpu_ms(workload, cpu_only);
+            let min_cold_init_ms = if GpuRuntime::Metal.compiled() {
+                25.0
+            } else {
+                140.0
+            };
+            if cpu_ms <= min_cold_init_ms * AUTO_HYSTERESIS_RATIO {
+                return Ok(DeviceDecision {
+                    requested,
+                    selected: BackendKind::Cpu,
+                    task: workload.task,
+                    hardware: cpu_only.summary(),
+                    predicted_cpu_ms: cpu_ms,
+                    predicted_gpu_ms: None,
+                    reason: "cpu_faster_for_workload".into(),
+                });
+            }
+        }
+    }
     select_device_with_profile(requested, workload, HardwareProfile::detect())
 }
 
@@ -928,7 +1004,7 @@ fn estimate_cpu_ms(w: &WorkloadProfile, hw: &HardwareProfile) -> f64 {
 }
 
 fn estimate_gpu_ms(w: &WorkloadProfile, gpu: &GpuHardware) -> Option<f64> {
-    let peak_gops = match w.precision {
+    let mut peak_gops = match w.precision {
         PrecisionClass::Int32 => gpu.int32_gops,
         PrecisionClass::F32 => gpu.fp32_gflops,
         PrecisionClass::F64Strict => {
@@ -953,6 +1029,15 @@ fn estimate_gpu_ms(w: &WorkloadProfile, gpu: &GpuHardware) -> Option<f64> {
             }
         }
     };
+    if w.task == TaskKind::CutMapping {
+        // Priority-cut merge, dedup, and library matching are heavily branch-divergent
+        // inside GPU threadgroups (~8% of peak ALU throughput on Apple Silicon Metal).
+        peak_gops *= 0.08;
+    } else if w.task == TaskKind::SpiceBatchDc && w.bytes_per_elem_barrier > 4_096.0 {
+        // Circuits larger than ~64 nodes spill GPU threadgroup/register working sets into UMA/VRAM.
+        let cache_fit = (4_096.0 / w.bytes_per_elem_barrier).powf(3.0);
+        peak_gops = (peak_gops * cache_fit).max(40.0);
+    }
     if peak_gops <= 0.0 {
         return None;
     }
@@ -962,10 +1047,22 @@ fn estimate_gpu_ms(w: &WorkloadProfile, gpu: &GpuHardware) -> Option<f64> {
     let occupancy = width / (width + gpu.saturation_width);
     let eff_gops = (peak_gops * occupancy).max(1.0);
     let eff_bw = (gpu.mem_bw_gbps * occupancy.sqrt()).max(1.0);
+    // Mixed-precision refinement kernels iterate in FP32 (half the per-iteration memory traffic
+    // of FP64 CPU solvers) with infrequent outer FP64 residual corrections.
+    let gpu_bytes_per_elem = if w.precision == PrecisionClass::F64MixedRefinement {
+        w.bytes_per_elem_barrier * 0.5
+    } else {
+        w.bytes_per_elem_barrier
+    };
     let compute_ms = (elems * w.ops_per_elem_barrier) / (eff_gops * 1e6);
-    let mem_ms = (elems * w.bytes_per_elem_barrier) / (eff_bw * 1e6);
-    let barrier_ms = gpu.barrier_overhead_us * 1e-3;
-    let init_ms = if w.gpu_warm { 0.15 } else { gpu.cold_init_ms };
+    let mem_ms = (elems * gpu_bytes_per_elem) / (eff_bw * 1e6);
+    let barrier_scale = if w.task == TaskKind::CutMapping {
+        6.0
+    } else {
+        1.0
+    };
+    let barrier_ms = gpu.barrier_overhead_us * barrier_scale * 1e-3;
+    let init_ms = if w.gpu_warm { 0.7 } else { gpu.cold_init_ms };
     let xfer_ms = (w.transfer_bytes as f64) / (gpu.xfer_bw_gbps.max(1.0) * 1e6);
     Some(init_ms + xfer_ms + barriers * (compute_ms.max(mem_ms) + barrier_ms))
 }
@@ -979,7 +1076,7 @@ mod tests {
             cpu_arch: CpuArch::AppleSilicon,
             logical_cores: 12,
             cpu_1t_fp32_gflops: 120.0,
-            cpu_1t_fp64_gflops: 62.0,
+            cpu_1t_fp64_gflops: 56.0,
             cpu_1t_int32_gops: 95.0,
             cpu_mem_bw_gbps: 150.0,
             gpu: Some(GpuHardware {
@@ -991,13 +1088,13 @@ mod tests {
                 recommended_working_set_bytes: 21u64 << 30,
                 fp32_gflops: 4_200.0,
                 fp64_gflops: 0.0,
-                df64_gflops: 420.0,
-                ozaki_fp64_gflops: 300.0,
+                df64_gflops: 1_050.0,
+                ozaki_fp64_gflops: 670.0,
                 int32_gops: 3_600.0,
                 mem_bw_gbps: 180.0,
                 xfer_bw_gbps: 1_000.0,
-                cold_init_ms: 8.0,
-                barrier_overhead_us: 6.0,
+                cold_init_ms: 25.0,
+                barrier_overhead_us: 12.0,
                 saturation_width: 2_048.0,
             }),
         }
@@ -1136,14 +1233,20 @@ mod tests {
     }
 
     #[test]
-    fn auto_picks_cpu_for_small_and_gpu_for_large_cut_mapping() {
+    fn auto_picks_cpu_for_small_and_aes_12t_and_gpu_for_wide_1t_cut_mapping() {
         let hw = mock_apple_m6();
         let small = WorkloadProfile::cut_mapping(500, 20, 8, 4, 1 << 20, 0, true);
         let d_small = select_device_with_profile(DeviceChoice::Auto, &small, &hw).unwrap();
         assert_eq!(d_small.selected, BackendKind::Cpu);
 
-        let large = WorkloadProfile::cut_mapping(120_000, 15, 16, 6, 128 << 20, 0, true);
-        let d_large = select_device_with_profile(DeviceChoice::Auto, &large, &hw).unwrap();
+        // Typical E2E AES-sized synthesis on 12T Apple M6 stays on CPU (measured 0.65s CPU vs 0.98s Metal).
+        let aes_12t = WorkloadProfile::cut_mapping(28_928, 27, 100, 5, 16 << 20, 12, true);
+        let d_aes = select_device_with_profile(DeviceChoice::Auto, &aes_12t, &hw).unwrap();
+        assert_eq!(d_aes.selected, BackendKind::Cpu);
+
+        // Wide cut-mapping against 1T CPU benefits from Metal GPU.
+        let large_1t = WorkloadProfile::cut_mapping(120_000, 15, 16, 6, 128 << 20, 1, true);
+        let d_large = select_device_with_profile(DeviceChoice::Auto, &large_1t, &hw).unwrap();
         assert_eq!(d_large.selected, BackendKind::Metal);
         assert!(d_large.reason.starts_with("predicted_gpu_speedup_"));
     }
@@ -1168,20 +1271,60 @@ mod tests {
         let fd3d = WorkloadProfile::fd3d_solve(262_144, 16, 400, 0, true);
         let d_fd = select_device_with_profile(DeviceChoice::Auto, &fd3d, &hw).unwrap();
         assert_eq!(d_fd.selected, BackendKind::Metal);
+
+        let ir_250k = WorkloadProfile::ir_drop_pcg(250_000, 1_000_000, 500, 12, true);
+        let d_ir = select_device_with_profile(DeviceChoice::Auto, &ir_250k, &hw).unwrap();
+        assert_eq!(d_ir.selected, BackendKind::Metal);
     }
 
     #[test]
-    fn auto_adapts_ozaki_gemm_to_thread_budget() {
+    fn auto_selects_metal_for_large_ozaki_and_batch_dc_on_apple_m6() {
         let hw = mock_apple_m6();
-        // On Apple M6, 12T native FP64 CPU (~390 GFLOP/s) beats Ozaki-II (~300 GFLOP/s),
-        // whereas 1T CPU (~62 GFLOP/s) loses decisively to Ozaki-II Metal GPU!
-        let gemm_12t = WorkloadProfile::spice_dense_gemm(2048, 2048, 2048, 12, true);
-        let d_12t = select_device_with_profile(DeviceChoice::Auto, &gemm_12t, &hw).unwrap();
-        assert_eq!(d_12t.selected, BackendKind::Cpu);
+        // Small GEMM stays on CPU; n=4096 hits ~672 GFLOP/s Metal vs ~370 GFLOP/s 12T CPU.
+        let gemm_small = WorkloadProfile::spice_dense_gemm(512, 512, 512, 12, true);
+        let d_small = select_device_with_profile(DeviceChoice::Auto, &gemm_small, &hw).unwrap();
+        assert_eq!(d_small.selected, BackendKind::Cpu);
+
+        let gemm_4096 = WorkloadProfile::spice_dense_gemm(4096, 4096, 4096, 12, true);
+        let d_4096 = select_device_with_profile(DeviceChoice::Auto, &gemm_4096, &hw).unwrap();
+        assert_eq!(d_4096.selected, BackendKind::Metal);
 
         let gemm_1t = WorkloadProfile::spice_dense_gemm(2048, 2048, 2048, 1, true);
         let d_1t = select_device_with_profile(DeviceChoice::Auto, &gemm_1t, &hw).unwrap();
         assert_eq!(d_1t.selected, BackendKind::Metal);
+
+        // Compact 131k-corner batched DC selects Metal on 12T M6; tiny 128-corner batch stays CPU.
+        let dc_small = WorkloadProfile::spice_batch_dc(128, 34, 32, 12, true);
+        let d_dc_small = select_device_with_profile(DeviceChoice::Auto, &dc_small, &hw).unwrap();
+        assert_eq!(d_dc_small.selected, BackendKind::Cpu);
+
+        let dc_131k = WorkloadProfile::spice_batch_dc(131_072, 34, 32, 12, true);
+        let d_dc_131k = select_device_with_profile(DeviceChoice::Auto, &dc_131k, &hw).unwrap();
+        assert_eq!(d_dc_131k.selected, BackendKind::Metal);
+    }
+
+    #[test]
+    fn cpu_and_serial_select_device_never_probe_gpu() {
+        // Explicit CPU and no-GPU-kernel workloads must use detect_cpu_only and remain sub-ms.
+        let t0 = std::time::Instant::now();
+        let d_cpu = select_device(DeviceChoice::Cpu, &WorkloadProfile::serial_or_io(0)).unwrap();
+        assert_eq!(d_cpu.selected, BackendKind::Cpu);
+        assert_eq!(d_cpu.reason, "explicit_cpu");
+
+        let d_serial =
+            select_device(DeviceChoice::Auto, &WorkloadProfile::serial_or_io(0)).unwrap();
+        assert_eq!(d_serial.selected, BackendKind::Cpu);
+        assert_eq!(d_serial.reason, "command_has_no_gpu_kernel");
+
+        // Even with gpu_kernel_available=true, tiny workloads skip GPU probe completely.
+        let tiny_gemm = WorkloadProfile::spice_dense_gemm(64, 64, 64, 12, true);
+        let d_tiny = select_device(DeviceChoice::Auto, &tiny_gemm).unwrap();
+        assert_eq!(d_tiny.selected, BackendKind::Cpu);
+        assert!(
+            t0.elapsed().as_millis() < 15,
+            "lazy select_device should not pay ~25 ms Metal init (took {:?})",
+            t0.elapsed()
+        );
     }
 
     #[test]

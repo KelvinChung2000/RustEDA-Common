@@ -2,7 +2,7 @@
 
 Compute tasks, GPU runtimes, and workload-aware device scheduling of the RustEDA tools
 (`docs/specs/compute/`, COMPUTE-REQ-0001 to COMPUTE-REQ-0029 and COMPUTE-REQ-0101 to
-COMPUTE-REQ-0106). Every task sits behind a coarse-grained trait with a pure Rust CPU backend
+COMPUTE-REQ-0106). Every task sits behind a coarse-grained trait with a Rust CPU backend
 (always compiled and authoritative) and native GPU backends (`metal` on Apple Silicon macOS,
 `cuda` on NVIDIA GPUs) checked for consistency with CPU. All `unsafe` code in this crate is
 confined to the GPU glue modules (`cuda`, `metal`, `timing::cuda`, `timing::metal`, `cut::cuda`,

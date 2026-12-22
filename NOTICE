@@ -1,4 +1,4 @@
-RustSys
+RustEDA-Common
 Copyright 2026 RustSys contributors
 
 The shared crates of the RustEDA tools (crates/core/rusteda-core, crates/core/rusteda-compute and
@@ -9,5 +9,4 @@ Copyright 2026 RustEDA contributors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Third-party assets bundled in this repository are listed below together with their licenses.
-(none yet)
+See THIRD_PARTY_NOTICES.md for sources, credits and distribution limits.

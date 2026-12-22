@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>The shared pure-Rust foundation powering the RustEDA RTL-to-GDS ecosystem: generational arena IRs, strict tri-PDK EDA format parsers, daemonless mmap workspaces, and CPU/Metal/CUDA compute kernels with task- and hardware-aware <code>--device auto</code> scheduling.</strong><br>
+  <strong>Shared libraries for chip design tools implemented in Rust.</strong><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/rusteda-common/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="https://lab-emi.github.io/RustEDA/shared-foundation/">Shared Workflow</a> ·
@@ -17,38 +17,27 @@
   <img src="docs/assets/rusteda-common-banner.gif" alt="RustEDA Common architecture: standard EDA formats parsed into generational arenas, mmap workspace revisions, and contiguous SoA/CSR compute views" width="1200">
 </picture>
 
-## What Is RustEDA Common?
+## Working with the shared crates
 
-**RustEDA Common** is the single pinned foundation crate suite shared across the **RustEDA** open-source chip-design ecosystem — directly consumed by **all 12 engine submodules** (**[RustSys](https://github.com/lab-emi/RustSys)**, **[RustSTA](https://github.com/lab-emi/RustSTA)**, **[RustROAD](https://github.com/lab-emi/RustROAD)**, **[RustRCX](https://github.com/lab-emi/RustRCX)**, **[RustEMS](https://github.com/lab-emi/RustEMS)**, **[RustDRC](https://github.com/lab-emi/RustDRC)**, **[RustLVS](https://github.com/lab-emi/RustLVS)**, **[RustLayout](https://github.com/lab-emi/RustLayout)**, **[RustSchem](https://github.com/lab-emi/RustSchem)**, **[RustSpice](https://github.com/lab-emi/RustSpice)**, **[RustSim](https://github.com/lab-emi/RustSim)**, **[RustSRAM](https://github.com/lab-emi/RustSRAM)**) and the unified **`RustEDA` CLI, zero-Python flow executor, `rusteda-ams` co-simulator, and Studio workbench**.
-
-Instead of duplicating brittle text parsers or coupling tools via ad-hoc Tcl/Python glue, `RustEDA-Common` enforces the suite's clean-room architecture at the crate boundary: **zero `Rc<RefCell<T>>` graphs**, per-database string interning, **zero background daemons**, unified `--device <auto|cpu|gpu|metal|cuda>` scheduling (defaulting to `auto` with guaranteed CPU fallback when neither Metal nor CUDA is available), deterministic `f64` compute primitives, and explicit resource limits.
+The tools share typed handles, parsers and workspace revisions. Check the
+format specifications before importing a design. A successful parse does
+not establish full language or library support.
 
 | Crate | Responsibility | Key Contracts & Supported Formats |
 | --- | --- | --- |
 | **`rusteda-core`** | Generational arena IRs (`InstId`, `NetId`, `PinId`, `CellId`) & per-DB `SymbolInterner` | Zero global mutable state; strict separation of mutable IR from read-only compute views |
-| **`rusteda-formats`** | Strict EDA parsers with zero silent ignores | Verilog, SystemVerilog, Liberty (`.lib` NLDM 1D–3D), SDC, SPEF (`.spef.gz`), BLIF, AIGER across `SKY130A`, `IHP SG13G2`, and `GF180MCU D` |
+| **`rusteda-formats`** | Parsers for documented format subsets | Verilog, SystemVerilog, Liberty (`.lib` NLDM 1D–3D), SDC, SPEF (`.spef.gz`), BLIF, AIGER across `SKY130A`, `IHP SG13G2`, and `GF180MCU D` |
 | **`rusteda-workspace`** | Daemonless revisioned disk workspaces (`workspace.lock`, `memmap2` `.rbin` side-tables) | `--base-rev` optimistic concurrency (`REVISION_CONFLICT`); shared zero-copy concurrent reads for CLI, agents & Studio |
-| **`rusteda-compute`** | Contiguous SoA/CSR compute kernels (`cpu` Rayon baseline, zero-dependency Apple Metal FFI & native CUDA), shared sparse/EDA kernels & 6D `--device auto` scheduler | `DeviceChoice` (`auto` default, `$RUSTEDA_DEVICE`), `HardwareProfile` × `WorkloadProfile` roofline/occupancy/VRAM/cold-start model, guaranteed CPU fallback under `auto` |
-| **`rusteda-cli-common`** | Unified `rusteda.v1` JSON envelope, `--device`/`--threads`/`--format`/`--progress` CLI contract, shell-safe handles (`rev1`, `path1`, `sel1`) & coded errors | Structured machine-readable CLI contracts with explicit scope & device-selection telemetry across all RustEDA engine binaries |
+| **`rusteda-compute`** | Contiguous SoA/CSR compute kernels (`cpu` Rayon baseline, optional Metal and CUDA), shared sparse/EDA kernels & 6D `--device auto` scheduler | `DeviceChoice` (`auto` default, `$RUSTEDA_DEVICE`), `HardwareProfile` × `WorkloadProfile` roofline/occupancy/VRAM/cold-start model, guaranteed CPU fallback under `auto` |
+| **`rusteda-cli-common`** | Shared `rusteda.v1` JSON envelope, `--device`/`--threads`/`--format`/`--progress` CLI contract, shell-safe handles (`rev1`, `path1`, `sel1`) & coded errors | Structured machine-readable CLI contracts with explicit scope & device-selection telemetry for participating commands |
 
-## Smart `--device auto` Scheduling & Guaranteed CPU Fallback
+## Choosing a device
 
-Every RustEDA binary exposes the unified `--device <auto|cpu|gpu|metal|cuda>` flag (default: `auto`, honoring `$RUSTEDA_DEVICE`) backed by `rusteda_compute::device`:
-
-- **Hardware × Workload Roofline Model**: `select_device_with_profile` combines cached host telemetry (`HardwareProfile`: CPU architecture & effective thread scaling, Metal/CUDA availability, UMA zero-copy vs discrete PCIe, native FP64 / DF64 / Ozaki-II throughput, cold-start & barrier latency) with EDA task descriptors (`WorkloadProfile` covering 12+ `TaskKind`s: cut mapping, timing propagation, 3D-FD/3D-BEM RCX, IR-drop PCG, WA placement, batched SPICE DC, Ozaki-II dense GEMM, DRC density, LVS 1-WL, layout rasterization, level-parallel simulation).
-- **Lazy GPU Probing & Guardrails**: `--device cpu`, commands with no GPU kernel, and latency-bound `--device auto` jobs that finish on CPU faster than cold GPU initialization return immediately via `HardwareProfile::detect_cpu_only()` without opening a Metal or CUDA device. When a GPU is viable, the scheduler enforces a 75% working-set cap, rejects software rasterizers, accounts for cold initialization (`~25 ms` Metal / `~140 ms` CUDA) vs warm contexts, and applies a `1.15×` hysteresis threshold.
-- **Triple-Layer Safe Fallback**: Under `--device auto`, missing GPU build features (`--no-default-features`), missing hardware/drivers (`libcuda`/`libnvrtc` or Metal queue probes wrapped in `catch_unwind`), or runtime GPU errors transparently fall back to deterministic pure-Rust CPU execution. Explicit `--device gpu|metal|cuda` fails fast with structured `ComputeError` / `BACKEND_UNAVAILABLE` (`A0501`).
-
-## Role in the 13-Submodule RustEDA Ecosystem
-
-`RustEDA-Common` compiles directly into every RustEDA engine and the CLI/flow runner, providing shared SPEF deduplication, compact generational arenas, zero-copy `.rbin` mmap side-tables, zero-dependency Metal/CUDA kernels, and the unified CLI contract that power (all measured same-host on **Apple M6**, 12 cores, 32 GiB UMA, 2026-12-22):
-
-- **21.1×–28.9×** same-host end-to-end RTL-to-GDS + signoff speedups (`8.69–18.75 s` vs `241.5–526.6 s` native arm64 OpenROAD 26Q4 + Yosys + OpenSTA + KLayout deep + Magic + Netgen, **`0% GPU / 100% CPU`** audited per step and verified bit-identical between `--device auto` and `--device cpu`, `1.07×–1.59×` less peak RAM, zero Python)
-- **1.08×–6.61×** multi-design RTL synthesis speedup (`RustSys` vs native `Yosys 0.71 + ABC`, `0% GPU` in-flow; up to **`13.9×–17.3×`** on standalone `abc` tech-map kernels) + native SV-2017, `lint`, and SAT/IC3 `lec`
-- **1.73×–2.61×** multi-corner static timing speedup (`RustSTA` vs native `OpenSTA 3.2.0` on identical voltage corners, `0% GPU` in-flow, `≤ 0.30 ps` Phase 10 parity) + `3.04×–3.15×` incremental resizer loops (`Arc<TimingLib>`)
-- **Explicit standalone / large-scale Apple M6 Metal GPU acceleration**: **583.7 GFLOP/s** Ozaki-II FP64 DGEMM (`1.62×` vs 12T) & **1.35M–1.39M corners/s** DF64 batched DC (`2.29×–2.33×` vs 12T) in `RustSpice`, automatic Metal CSR-PCG IR-drop at `≥ 250k`-node PDNs in `RustROAD`, live Metal batched complex LU (`2.47×–3.41×` vs `8T` CPU) in `RustEMS`, large 3D-FD / 3D-BEM field solves in `RustRCX`, **272–289 FPS** Retina rendering in `RustLayout`, **768 FPS** 25k-device schematic canvas in `RustSchem`, and `8.1 / 5.6 ms` 722k resident STA kernel in `RustSTA`
-
-See the [RustEDA Ecosystem & Benchmarks](https://lab-emi.github.io/RustEDA/benchmarks/) for complete Apple M6 same-host receipts and GPU audit.
+For commands that expose `--device`, use `--device cpu` to establish a
+reference. An automatic selection can use the CPU even on a host with a
+GPU. Check the reported backend on the actual workload before attributing
+timings to a device. A command that requests a specific GPU backend can
+fail if the corresponding feature or driver is missing.
 
 ## Quick Start
 
@@ -61,8 +50,6 @@ cargo test -p rusteda-compute --no-default-features
 cargo test -p rusteda-compute --features metal
 cargo test -p rusteda-compute --features cuda
 
-# Verify exact pin alignment across RustSys, RustSTA, and RustEDA apps
-./dev shared
 ```
 
 ## Specifications & Contracts
@@ -70,12 +57,14 @@ cargo test -p rusteda-compute --features cuda
 - [Core Models & Netlist IR](docs/specs/core/README.md) · [Workspace & Binary Tables](docs/specs/workspace/README.md) · [Compute Kernels & Device Scheduler](docs/specs/compute/README.md)
 - [Verilog](docs/specs/verilog/verilog.md) · [Liberty](docs/specs/liberty/liberty.md) · [SDC](docs/specs/sdc/sdc.md) · [SPEF & Connectivity CLI](docs/specs/rusteda-cli/README.md)
 
-## Scope & Current Limits
+## Scope and limits
 
-- **Pin-exact consumption**: Downstream repositories pin one exact Git commit revision in `Cargo.toml` / `Cargo.lock` (verified by `./dev shared` and `verification/shared.sha256`) rather than floating branches.
-- **CPU baseline & GPU acceleration**: Deterministic pure-Rust CPU execution remains the authoritative reference for every kernel. Metal kernels are verified live on Apple Silicon (`macOS arm64`); CUDA kernels compile and test fallback cleanly everywhere and require an NVIDIA GPU + driver/NVRTC at runtime.
-- **Zero Python or GUI dependencies**: Foundation crates remain 100% pure Rust (Apple Metal binds directly via macOS Objective-C FFI with zero third-party Metal crates).
+From the suite root, run `python3 ./dev shared` to compare the pinned
+Git revision, manifest and specification mirrors. This checkout owns
+the canonical specifications. Each consumer chooses which CLI options
+and format subsets to expose.
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+See the [Apache license](LICENSE), [project notice](NOTICE) and
+[third-party notices](THIRD_PARTY_NOTICES.md).

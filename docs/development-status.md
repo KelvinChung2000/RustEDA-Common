@@ -1,48 +1,17 @@
 # Development status
 
-Updated **2026-12-22**. This page describes the source published with the
-RustEDA Apple M6 same-host release. Use the superproject’s exact gitlinks and the
-repository lockfile when reproducing a run.
+Use the superproject's Git links and lockfiles when reproducing a run.
+The notes below describe changes to the shared foundation.
 
-## Since 2026-12-07 (Lazy GPU Probing & Recalibrated `--device auto`)
+## Device selection and CLI options
 
-- **Lazy GPU probing (`HardwareProfile::detect_cpu_only`)**: Eliminates the
-  ~23–25 ms cold Metal/CUDA context-creation penalty on `--device cpu`,
-  CPU-only commands, and small latency-bound `--device auto` jobs. Small
-  `RustSpice`, `RustRCX`, and `RustSchem` runs now start in `2–5 ms` without
-  initializing Metal.
-- **Recalibrated Metal roofline & workspace cost model (`device.rs`)**:
-  Recalibrated the `BatchedDcNewton` per-thread workspace spill penalty,
-  `OzakiGemm` crossover ($n \ge 1024$), `SynthCutMap` CPU preference on
-  in-flow designs (`ihp_aes_core` synthesis `0.98 s → 0.60 s`, `0% GPU`),
-  and warm-GPU state tracking (`is_any_gpu_warm()`), achieving `100%`
-  optimal device selection across all 19 measured `RustSpice` `bench-batch`
-  and `bench-ozaki` cases with zero manual overrides.
+The scheduler can probe the CPU before loading a GPU runtime. Under
+`--device auto` it estimates dispatch and workspace costs when choosing a
+backend. Record the selected device and workload to reproduce a result.
 
-## Since 2026-11-14 (Unified CLI, Metal Compute & `--device auto`)
-
-- **Apple Silicon Metal backend (`rusteda-compute`, feature `metal`)**: Added a
-  zero-third-party-dependency macOS Objective-C FFI Metal device layer (`metal.rs`)
-  with zero-copy UMA shared buffers, embedded MSL compilation caching, levelized
-  DF64/F32 timing propagation (`timing.metal`), bit-exact priority-cut mapping,
-  and shared EDA/linear-algebra shaders (`linalg.metal`, `eda_kernels.metal`)
-  powering `RustROAD`, `RustRCX`, `RustDRC`, `RustLVS`, `RustSTA`, and `RustSys`.
-- **6-dimensional `--device auto` scheduler (`rusteda-compute::device`)**:
-  Implemented `DeviceChoice` (`auto` default across all RustEDA engine binaries,
-  reading `$RUSTEDA_DEVICE`), cached `HardwareProfile` probing (wrapped in
-  `catch_unwind` with `libcuda`/`libnvrtc` and Metal command-queue validation),
-  12+ EDA `TaskKind` `WorkloadProfile` descriptors, roofline + occupancy +
-  cold-start + 75% VRAM guardrail + `1.15×` hysteresis selection, and guaranteed
-  CPU fallback under `auto` whenever Metal or CUDA is absent, uncompiled, or fails
-  at runtime.
-- **Unified CLI contract (`rusteda-cli-common`)**: Standardized global
-  `--device <auto|cpu|gpu|metal|cuda>`, `--threads` (`0` = all logical CPUs),
-  `--format <text|json>`, `-q`/`--quiet`, `-v`/`--verbose`, `--progress`
-  (`auto|always|never|live|log|off`), and `--version` across the full suite.
-- **Feature-matrix verification**: `rusteda-compute` passes unit and fallback
-  suites across all four feature combinations (`--no-default-features`,
-  `--features metal`, `--features cuda`, and `--features cuda,metal`) with zero
-  Clippy warnings.
+The common CLI library defines options that individual tools opt into.
+Read the relevant command's help before constructing an invocation.
+For instance, `rusteda-ams` has no global `--device`, `-q` or `-v` option.
 
 ## Since 2026-11-01
 
@@ -56,7 +25,7 @@ The foundation now carries what the Ibex host campaigns of 2026-11-05 and
   `--lib-cache DIR` shares compiled Liberty libraries between workspaces as
   copies bound to the recorded compile, never links (RCLI-REQ-0025), and the
   streaming netlist reader connects the bit pins of a bus.
-- **RC.** The root and sink crossing bisections are replayed with a certified
+- **RC.** The root and sink crossing bisections are replayed with a bounded
   bound, and the crossings share their `expm1` and pole-ramp factors.
 - **Command line.** `rusteda estimate-spef` is the native form of the Ibex
   recipe's placement RC estimate (RCLI-REQ-0026); `rusteda eco-round` plans and

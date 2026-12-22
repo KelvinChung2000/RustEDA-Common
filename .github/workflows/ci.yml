@@ -20,7 +20,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: python3 scripts/shared_manifest.py --check
+      - name: Run both README commands
+        run: |
+          python3 scripts/shared_manifest.py --check
+          cargo test --locked -p rusteda-core
       - run: cargo fmt --all -- --check
       - name: Install the checksum tool for the macro fanout control
         run: |

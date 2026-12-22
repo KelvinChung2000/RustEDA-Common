@@ -2,69 +2,81 @@
   <img src="docs/assets/rusteda-common-wordmark.svg" alt="RustEDA Common — Typed arenas, formats &amp; compute" width="360">
 </p>
 
-<p align="center">
-  <strong>Shared libraries for chip design tools implemented in Rust.</strong><br>
-  <a href="https://lab-emi.github.io/RustEDA/modules/rusteda-common/">Documentation</a> ·
-  <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
-  <a href="https://lab-emi.github.io/RustEDA/shared-foundation/">Shared Workflow</a> ·
-  <a href="https://lab-emi.github.io/RustEDA/benchmarks/">Benchmarks</a> ·
-  <a href="docs/development-status.md">Development Status</a> ·
-  <a href="LICENSE">Apache-2.0</a>
-</p>
+# RustEDA-Common
+
+Shared libraries for chip design tools implemented in Rust.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/rusteda-common-banner.svg">
   <img src="docs/assets/rusteda-common-banner.gif" alt="RustEDA Common architecture: standard EDA formats parsed into generational arenas, mmap workspace revisions, and contiguous SoA/CSR compute views" width="1200">
 </picture>
 
-## Working with the shared crates
+## What it does
 
-The tools share typed handles, parsers and workspace revisions. Check the
-format specifications before importing a design. A successful parse does
-not establish full language or library support.
+RustEDA-Common gives the suite a common representation of cells, nets and
+pins. A parser interns names in a design database. An analysis can then read
+dense arrays of integer handles without copying names into every edge.
+When a user saves a design, the workspace records a revision that other tools
+can open and inspect.
 
-| Crate | Responsibility | Key Contracts & Supported Formats |
-| --- | --- | --- |
-| **`rusteda-core`** | Generational arena IRs (`InstId`, `NetId`, `PinId`, `CellId`) & per-DB `SymbolInterner` | Zero global mutable state; strict separation of mutable IR from read-only compute views |
-| **`rusteda-formats`** | Parsers for documented format subsets | Verilog, SystemVerilog, Liberty (`.lib` NLDM 1D–3D), SDC, SPEF (`.spef.gz`), BLIF, AIGER across `SKY130A`, `IHP SG13G2`, and `GF180MCU D` |
-| **`rusteda-workspace`** | Daemonless revisioned disk workspaces (`workspace.lock`, `memmap2` `.rbin` side-tables) | `--base-rev` optimistic concurrency (`REVISION_CONFLICT`); shared zero-copy concurrent reads for CLI, agents & Studio |
-| **`rusteda-compute`** | Contiguous SoA/CSR compute kernels (`cpu` Rayon baseline, optional Metal and CUDA), shared sparse/EDA kernels & 6D `--device auto` scheduler | `DeviceChoice` (`auto` default, `$RUSTEDA_DEVICE`), `HardwareProfile` × `WorkloadProfile` roofline/occupancy/VRAM/cold-start model, guaranteed CPU fallback under `auto` |
-| **`rusteda-cli-common`** | Shared `rusteda.v1` JSON envelope, `--device`/`--threads`/`--format`/`--progress` CLI contract, shell-safe handles (`rev1`, `path1`, `sel1`) & coded errors | Structured machine-readable CLI contracts with explicit scope & device-selection telemetry for participating commands |
+Start with the [crate map](docs/index.md) to find the owner of a type or
+format. This repository maintains the canonical [specifications](docs/specs).
+Changes to those contracts can affect several engines at once.
 
-## Choosing a device
+## Try it
 
-For commands that expose `--device`, use `--device cpu` to establish a
-reference. An automatic selection can use the CPU even on a host with a
-GPU. Check the reported backend on the actual workload before attributing
-timings to a device. A command that requests a specific GPU backend can
-fail if the corresponding feature or driver is missing.
+From this checkout, use Python and the pinned Rust toolchain to verify
+the shared manifest and exercise the core data structures. These commands
+run without a process design kit.
 
-## Quick Start
-
-```sh
-# Test all five foundation crates (or via superproject: ./dev test RustEDA-Common)
-cargo test --workspace
-
-# Verify CPU-only, Metal, and CUDA feature matrices (including safe CPU fallback under auto)
-cargo test -p rusteda-compute --no-default-features
-cargo test -p rusteda-compute --features metal
-cargo test -p rusteda-compute --features cuda
-
+```console
+$ python3 scripts/shared_manifest.py --check
+$ cargo test --locked -p rusteda-core
 ```
 
-## Specifications & Contracts
+Read any manifest difference before changing a consumer's dependency.
+A passing core test covers the in-memory representation. A consumer still
+needs to test its own import and export path.
 
-- [Core Models & Netlist IR](docs/specs/core/README.md) · [Workspace & Binary Tables](docs/specs/workspace/README.md) · [Compute Kernels & Device Scheduler](docs/specs/compute/README.md)
-- [Verilog](docs/specs/verilog/verilog.md) · [Liberty](docs/specs/liberty/liberty.md) · [SDC](docs/specs/sdc/sdc.md) · [SPEF & Connectivity CLI](docs/specs/rusteda-cli/README.md)
+## Use it with other tools
 
-## Scope and limits
+Choose a parser for the input you have. For example, read a structural
+[Verilog netlist](docs/specs/verilog/netlist.md), associate its cells with a
+[Liberty](docs/specs/liberty/liberty.md) library and apply the supported
+[SDC](docs/specs/sdc/sdc.md) constraints. Check the units at each boundary.
+The [workspace contract](docs/specs/workspace/README.md) explains how to
+bind an edit to the revision that produced a report.
 
-From the suite root, run `python3 ./dev shared` to compare the pinned
-Git revision, manifest and specification mirrors. This checkout owns
-the canonical specifications. Each consumer chooses which CLI options
-and format subsets to expose.
+## How it is checked
 
-## License
+Tests exercise arena lifetimes, connectivity and name lookup. The manifest
+records the shared files for review. In the [suite](https://github.com/lab-emi/RustEDA),
+run `python3 ./dev shared` from the repository root to compare the checked-out
+revision with dependency pins and specification mirrors. Resolve any
+difference before comparing results across engines.
 
-See the [Apache license](LICENSE), [project notice](NOTICE) and
-[third-party notices](THIRD_PARTY_NOTICES.md).
+## Results
+
+A matching manifest tells you which contracts the tools share. It cannot
+establish equal coverage across consumers. Check each engine's diagnostics
+for unsupported constructs and missing data.
+
+## Limits
+
+Handles belong to a particular database. Resolve names again after importing
+another design. Parsers implement documented subsets, and a valid parse can
+still leave a cell unbound. Automatic device selection may run on the CPU.
+Check the recorded backend before attributing a result to an accelerator.
+
+## Acknowledgements
+
+The contracts draw on published format descriptions and the work of the
+Rust community. See the [bibliography](docs/references.bib) and
+[third-party notices](THIRD_PARTY_NOTICES.md) for sources and terms.
+
+## Contribute and license
+
+Include a minimal input, expected diagnostic and regression test with a
+format change. Update the canonical specification here before refreshing
+dependent repositories. Sign off contributions with `git commit -s`.
+See the [Apache license](LICENSE) and [project notice](NOTICE).

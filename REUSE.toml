@@ -1,0 +1,22 @@
+version = 1
+
+# Preserve the origin of the synthetic RustSys parser and synthesis cases.
+[[annotations]]
+path = ["verification/fixtures/synthetic/**", "NOTICE"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 RustSys contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Shared crate tests, contracts and their project maintenance files.
+[[annotations]]
+path = [
+    ".gitignore", ".github/workflows/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    "README.md", "THIRD_PARTY_NOTICES.md", "docs/**", "scripts/shared_manifest.py",
+    "crates/apps/rusteda-cli/**", "crates/core/rusteda-core/**",
+    "crates/core/rusteda-compute/**", "crates/core/rusteda-workspace/**",
+    "crates/formats/rusteda-formats/**", "verification/shared.sha256",
+    "verification/pdks.toml", "verification/*.py",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 RustEDA contributors"
+SPDX-License-Identifier = "Apache-2.0"
